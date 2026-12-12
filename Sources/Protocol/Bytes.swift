@@ -76,6 +76,23 @@ func ninebotIapChecksum(_ data: Data) -> UInt32 {
     return ~sum
 }
 
+/// zlib 兼容的 CRC-32（多项式 0xEDB88320），用于校验 RAW 容器内的镜像。
+private let crc32Table: [UInt32] = (0..<256).map { seed -> UInt32 in
+    var value = UInt32(seed)
+    for _ in 0..<8 {
+        value = (value & 1) != 0 ? (value >> 1) ^ 0xEDB8_8320 : (value >> 1)
+    }
+    return value
+}
+
+func crc32(_ data: Data) -> UInt32 {
+    var crc: UInt32 = 0xFFFF_FFFF
+    for byte in data {
+        crc = (crc >> 8) ^ crc32Table[Int((crc ^ UInt32(byte)) & 0xFF)]
+    }
+    return ~crc
+}
+
 func sha256Hex(_ data: Data) -> String {
     var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
     data.withUnsafeBytes { buffer in

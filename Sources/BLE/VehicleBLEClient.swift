@@ -668,6 +668,14 @@ final class VehicleBLEClient: NSObject {
         busy = true
         defer { busy = false }
 
+        // 预检：DIS 固件必须是 Ninebot TEA 容器，内层为 RAW 容器，且镜像 CRC32 与头部一致。
+        // 任何一项不通过都在发送 BEGIN 之前中止，不会向 DIS 写入任何数据。
+        let container = try Self.inspectDisContainer(firmware)
+        onStage("DIS 预检通过：tag=\(container.tag) 镜像=\(container.imageSize) 头长=\(container.headerLength) CRC32=0x\(String(format: "%08X", container.imageCRC))")
+        if let version = container.versionText {
+            onStage("DIS 预检：内部版本串 \(version)")
+        }
+
         let checksum = ninebotIapChecksum(firmware)
         let packetCount = (firmware.count + Self.disIapLength - 1) / Self.disIapLength
         onStage("DIS OTA：trans_mode=1，IAP BEGIN，size=\(firmware.count)，packets=\(packetCount)")
@@ -677,6 +685,12 @@ final class VehicleBLEClient: NSObject {
             data: Data.le32(UInt32(firmware.count)),
             timeout: 3, stage: "DIS IAP BEGIN", minimumAckIndex: -1
         )
+        // BEGIN 诊断：把 status 与 payload 打出来；未通过即中止，此时尚未写入任何数据
+        let beginStatus = begin.count >= 7 ? begin.u8(6) : 0xFF
+        onStage("DIS IAP BEGIN 应答：status=\(beginStatus) payload=\(Hex.string(Self.iapPayload(begin)))")
+        if beginStatus != 0 {
+            onStage("⚠️ DIS BEGIN 未通过（status=\(beginStatus)）：已中止，未写入任何数据")
+        }
         try Self.requireIapSuccess(begin, stage: "DIS IAP BEGIN")
 
         var retry = 0
@@ -726,6 +740,57 @@ final class VehicleBLEClient: NSObject {
         onStage("DIS OTA 完成；若蓝牙断开，等待仪表重启")
     }
 
+    private struct DisContainer {
+        let tag: String
+        let imageSize: Int
+        let headerLength: Int
+        let imageCRC: UInt32
+        let versionText: String?
+    }
+
+    /// 写入前校验 DIS 固件容器：TEA 外壳 → RAW 容器 → 镜像 CRC32。
+    /// 全部通过才允许进入 IAP；任何异常都在发送 BEGIN 之前抛出，不会写入任何数据。
+    private static func inspectDisContainer(_ firmware: Data) throws -> DisContainer {
+        guard !firmware.isEmpty else { throw BLEError.message("DIS 固件为空") }
+        guard firmware.count % 8 == 0 else {
+            throw BLEError.message("DIS 固件长度 \(firmware.count) 不是 8 的倍数，不是有效的 TEA 容器")
+        }
+        let plain: Data
+        do {
+            plain = try NinebotTEA().decrypt(firmware)
+        } catch {
+            throw BLEError.message("DIS 固件不是有效的 Ninebot TEA 容器：\(error.localizedDescription)")
+        }
+        guard plain.count >= 0x20, plain.slice(0, 4) == Data("RAW ".utf8) else {
+            throw BLEError.message("DIS 固件内层不是 RAW 容器（头部 \(Hex.string(plain.slice(0, 4)))）")
+        }
+        let tag = String(decoding: plain.slice(4, 9), as: UTF8.self)
+        let imageSize = Int(plain.u32le(0x0c))
+        let imageCRC = plain.u32le(0x10)
+        let headerLength = Int(plain.u32le(0x18))
+        guard headerLength >= 0x20, headerLength + imageSize <= plain.count else {
+            throw BLEError.message("DIS RAW 头非法：header=\(headerLength) image=\(imageSize) plain=\(plain.count)")
+        }
+        let image = plain.slice(headerLength, headerLength + imageSize)
+        let actual = crc32(image)
+        guard actual == imageCRC else {
+            throw BLEError.message(
+                String(format: "DIS 镜像 CRC32 不一致：头部 0x%08X，实际 0x%08X（固件被改动但未更新校验）",
+                       imageCRC, actual)
+            )
+        }
+        var versionText: String?
+        if let hit = image.range(of: Data("Release-".utf8)) {
+            let start = max(0, hit.lowerBound - 24)
+            let end = min(image.count, hit.upperBound + 24)
+            let text = String(decoding: image.slice(start, end), as: UTF8.self)
+                .replacingOccurrences(of: "\0", with: " ")
+            versionText = text.trimmingCharacters(in: .whitespaces)
+        }
+        return DisContainer(tag: tag, imageSize: imageSize, headerLength: headerLength,
+                            imageCRC: imageCRC, versionText: versionText)
+    }
+
     func writeTFT(
         firmware: Data,
         onStage: @escaping (String) -> Void,
@@ -735,15 +800,28 @@ final class VehicleBLEClient: NSObject {
         busy = true
         defer { busy = false }
 
+        // 预检：TFT 固件应为 Ninebot TEA 容器（长度是 8 的倍数）且非空
+        guard !firmware.isEmpty else { throw BLEError.message("TFT 固件为空") }
+        if firmware.count % 8 != 0 {
+            onStage("⚠️ 预检：固件长度 \(firmware.count) 不是 8 的倍数，可能不是 TEA 容器")
+        }
+
         let checksum = ninebotIapChecksum(firmware)
+        let firmwareMd5 = md5(firmware)
         var beginData = Data.le32(UInt32(firmware.count))
-        beginData.append(md5(firmware))
-        onStage("TFT OTA：trans_mode=5，IAP BEGIN，size=\(firmware.count)")
+        beginData.append(firmwareMd5)
+        onStage("TFT OTA：trans_mode=5，IAP BEGIN，size=\(firmware.count) md5=\(Hex.string(firmwareMd5))")
 
         let begin = try await sendBoardIapAndWait(
             board: Self.tftBoardId, command: Self.cmdIapBegin, index: 0,
             data: beginData, timeout: 5, stage: "TFT IAP BEGIN", minimumAckIndex: -1
         )
+        // BEGIN 诊断：把 status 与 payload 打出来，便于定位被拒原因（如 Fz3 的 status=11）
+        let beginStatus = begin.count >= 7 ? begin.u8(6) : 0xFF
+        onStage("TFT IAP BEGIN 应答：status=\(beginStatus) payload=\(Hex.string(Self.iapPayload(begin)))")
+        if beginStatus == 11 {
+            onStage("⚠️ status=11：仪表可能未进入 OTA 模式（Fz3 系列已知需要额外 OTA 进入命令）；已中止，未写入任何数据")
+        }
         try Self.requireIapSuccess(begin, stage: "TFT IAP BEGIN")
 
         let payload = Self.iapPayload(begin)
