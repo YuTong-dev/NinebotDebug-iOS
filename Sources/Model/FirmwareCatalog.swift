@@ -10,6 +10,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mzmix25 = "MZ MIX 25"
     case f2z110 = "F2z 110"
     case f2z110max = "F2z 110 Max"
+    case fz3_110 = "Fz3 110"
 
     var id: String { rawValue }
 
@@ -29,6 +30,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mzmix25: return "MZ MIX 25 v3.1.5"
         case .f2z110: return "F2z 110 v865"
         case .f2z110max: return "F2z 110 Max v2401"
+        case .fz3_110: return "Fz3 110 DIS v14.1.11（24X03 原生）"
         }
     }
 
@@ -111,6 +113,24 @@ enum FirmwareCatalog {
         sha256: "911364703f9833233b3b25f21ce02428cae53942d85f029fe1f1bcb85bf0f7f0",
         plainSha256: "8e9ace1113f162046eda364522d64073965e8f18ae2acbc5de0815a2a5d2c99a",
         size: 404_728, label: "FZ330 显示解速 v4", thirdParty: false
+    )
+
+    // MARK: Fz3 110（云端 v14.1.11，24X03 原生平台）
+
+    static let fz3Stock = FirmwareAsset(
+        fileName: "FZ3_110_DIS_v14_1_11_stock.bin",
+        sha256: "6517df9504977b51fd071415f57978ce337fef766abdae7f0cdf4d25277c25d4",
+        plainSha256: "131f5cce21b0cf330973b3591dd7ba081b5251005dc14740da11cc26e959cf99",
+        size: 412_776, label: "Fz3 110 原厂 v14.1.11", thirdParty: false
+    )
+
+    /// 在原厂 v14.1.11 上改 4 字节（两处限速分支 ble→b），并同步更新镜像 CRC32。
+    /// 与 FZ330 的 speed_v4 是同一种补丁形态，尚未在本车实车验证。
+    static let fz3Speed = FirmwareAsset(
+        fileName: "FZ3_110_DIS_v14_1_11_speed.bin",
+        sha256: "50e9ca9994b63bfc79838fe1b64b61970be5cf5f5dddf9264849f0616ccc720e",
+        plainSha256: "f23a2657d01507dff7bdd0f3660e49ecb2534f785e85df8791a1c0cf54cbcab6",
+        size: 412_776, label: "Fz3 110 原生解速 v14.1.11", thirdParty: false
     )
 
     /// 独立灯效固件 v7：仅用于 MZMIX2024 的 DIS v601，刷完才有 F2/F3 的灯光设置。
@@ -266,6 +286,7 @@ enum FirmwareCatalog {
         case .mzmix25: return mzmix25Stock
         case .f2z110: return f2zStock
         case .f2z110max: return f2zMaxStock
+        case .fz3_110: return fz3Stock
         }
     }
 
@@ -279,6 +300,7 @@ enum FirmwareCatalog {
         case .mzmix25: return mzmix25Speed
         case .f2z110: return f2zSpeed
         case .f2z110max: return f2zMaxSpeed
+        case .fz3_110: return fz3Speed
         }
     }
 
@@ -294,13 +316,14 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return tftStock
         case .f2z110: return f2zTft
-        case .mz3_30, .fz330: return mz3StockTft
+        case .mz3_30, .fz330, .fz3_110: return mz3StockTft
         default: return nil
         }
     }
 
     static func tftLabel(for profile: FirmwareProfile) -> String? {
         if profile == .fz330 { return "FZ330 原厂 TFT v2.5.15" }
+        if profile == .fz3_110 { return "Fz3 110 TFT 原厂 v607（与 MZ3 30 v607 相同）" }
         return tft(for: profile)?.label
     }
 

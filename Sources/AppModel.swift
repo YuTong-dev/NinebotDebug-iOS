@@ -500,6 +500,9 @@ final class AppModel: ObservableObject {
             requiredCodes = ["4LDA", "4LDB"]
         case .tftStock where profile == .fz330:
             requiredCodes = ["36DC"]
+        case .disStock where profile == .fz3_110, .disSpeed where profile == .fz3_110,
+             .tftStock where profile == .fz3_110:
+            requiredCodes = ["36DB"]
         default:
             return true
         }
@@ -1011,7 +1014,14 @@ enum WriteKind {
             guard let asset = FirmwareCatalog.tft(for: profile) else {
                 return Description(title: "TFT 原厂", message: "当前型号没有 TFT 内置固件。")
             }
-            let validation = profile == .fz330 ? "\n\n文件与 MZ3 30 原厂 v607 的 SHA-256 一致，FZ330 尚未实车刷写验证。" : ""
+            let validation: String
+            if profile == .fz330 {
+                validation = "\n\n文件与 MZ3 30 原厂 v607 的 SHA-256 一致，FZ330 尚未实车刷写验证。"
+            } else if profile == .fz3_110 {
+                validation = "\n\n文件与 Fz3 110 云端下发的 TFT v607 逐字节相同（也与 MZ3 30 原厂 v607 相同）。车机已是该版本时无需重刷。"
+            } else {
+                validation = ""
+            }
             return Description(title: FirmwareCatalog.tftLabel(for: profile) ?? asset.label,
                                message: "\(asset.fileName)\nsize \(asset.size)\n\n将写入 TFT 板（0x23），耗时较长，请保持仪表供电。\(validation)")
         case .customDIS:
